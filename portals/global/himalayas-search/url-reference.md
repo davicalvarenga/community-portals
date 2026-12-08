@@ -1,74 +1,75 @@
-# Himalayas API Reference
+# Himalayas — URL Reference
 
-The endpoints, query parameters, and response shapes for the Himalayas remote job board.
-This file documents the API contract and parsing details for future maintenance.
+## Discovery notes
 
-## Endpoint
+Himalayas documents a free public JSON API at `https://himalayas.app/api` (OpenAPI 3.1:
+`https://himalayas.app/docs/openapi.json`; code samples: `github.com/Himalayas-App/remote-jobs-api`).
+No HTML parsing is needed. Checked live on 2026-12-07.
 
-- **Base URL:** `https://himalayas.app/jobs/api`
-- **Method:** `GET`
-- **Authentication:** None (public JSON API, keyless)
-- **Status:** Verified live (HTTP 200)
+No key is required. A free key (sent as `Authorization: Bearer <key>`) raises the limit to
+60 requests/minute and 10,000/day; this CLI does not use one. Cached responses do not count,
+and responses are cached for an hour or more.
 
-## Parameters
+## Endpoints
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `limit` | integer | Number of jobs per page. Himalayas caps this server-side at 20 per request. Default 20. |
-| `offset` | integer | Pagination offset (0-indexed). `offset = (page - 1) * limit`. The API marks `offset` deprecated in favour of `cursor`; this CLI keeps `offset` because it filters client-side and needs stable windows. |
+### Search
 
-Note: The response is an object, not an array: the listings sit in its `jobs` array (alongside `comments`, `updatedAt`, `offset`, `limit`, `totalCount`, `nextCursor`). Keyword and category filtering are performed client-side to ensure robust matching across titles, companies, excerpts, categories, and descriptions.
-
-## Response Structure
-
-```jsonc
-{
-  "comments": "...",
-  "jobs": [
-    {
-      "title": "Law Assessment Expert - Fully Remote | Upto $105/hr",
-      "excerpt": "About the jobMercor connects elite creative and technical talent with leading AI research labs.",
-      "companyName": "mercor",
-      "companySlug": "mercor",
-      "companyLogo": "https://cdn-images.himalayas.app/...",
-      "employmentType": "Full Time",
-      "minSalary": 83,
-      "maxSalary": 105,
-      "salaryPeriod": "hourly",
-      "seniority": ["Senior"],
-      "currency": "USD",
-      "locationRestrictions": ["United Kingdom"],
-      "timezoneRestrictions": [0],
-      "categories": ["Legal-Assessment-Specialist", "Assessment-Development"],
-      "parentCategories": [],
-      "description": "<h3>About the job</h3><p>...</p>",
-      "pubDate": 1789383447,
-      "expiryDate": 1794567446,
-      "applicationLink": "https://himalayas.app/companies/mercor/jobs/law-assessment-expert-fully-remote-upto-105-hr-7927796087",
-      "guid": "https://himalayas.app/companies/mercor/jobs/law-assessment-expert-fully-remote-upto-105-hr-7927796087"
-    }
-  ],
-  "limit": 20,
-  "offset": 0,
-  "totalCount": 105575,
-  "updatedAt": 1789383450
-}
+```
+GET https://himalayas.app/jobs/api/search
 ```
 
-## Normalization Mapping
+| Param | Notes |
+|---|---|
+| `q` | Free text. Quotes have no effect; `OR` is not an operator (returns 0 results). |
+| `country` | ISO alpha-2, country name, slug or abbreviation. Includes worldwide roles open to that country. |
+| `worldwide` | `true`: only worldwide-friendly roles. |
+| `exclude_worldwide` | `true`: with `country`, drop worldwide roles. |
+| `ai_training` | `hide` drops data-annotation / AI-tutoring / RLHF gig work. The CLI sends it by default. |
+| `seniority` | `Entry-level`, `Mid-level`, `Senior`, `Manager`, `Director`, `Executive` (comma list). |
+| `employment_type` | `Full Time`, `Part Time`, `Contractor`, `Temporary`, `Intern`, `Volunteer`, `Other`. |
+| `company` | Canonical company slug(s). Not exposed by the CLI. |
+| `timezone` | e.g. `-3`, `UTC-3`. Not exposed by the CLI. |
+| `sort` | `relevant`, `recent`, `salaryAsc`, `salaryDesc`, `nameAToZ`, `nameZToA`, `jobs`. |
+| `page` | 1-based, 20 jobs per page. No cursor on search. Pages can be short before the end. |
 
-| Contract Field | Source Field | Processing |
-|----------------|--------------|------------|
-| `id` | `applicationLink` / `guid` | Last segment of path / job slug |
-| `site` | `"himalayas"` | Fixed string |
-| `title` | `title` | Decoded string |
-| `company` | `companyName` | Decoded string |
-| `location` | `locationRestrictions` | Joined comma list, or `"Worldwide / Remote"` if empty |
-| `type` | `employmentType` | Employment classification (Full Time, Contractor, etc.) |
-| `salary` | `minSalary`, `maxSalary`, `currency`, `salaryPeriod` | Formatted string (e.g. `USD 83–105 hourly`) |
-| `url` | `applicationLink` | Direct Himalayas job URL |
-| `apply_url` | `applicationLink` | Apply link |
-| `date` | `pubDate` | Converted from Unix seconds to `YYYY-MM-DD` |
-| `description` | `description`, falling back to `excerpt` | HTML stripped and formatted to clean prose; when the cleaned HTML is empty the raw `excerpt` is used |
-| `seniority` | `seniority` | The first seniority tag only, or `null` when the array is empty |
-| `categories` | `categories` | String array |
+There is no posting-age parameter; `--jobage` filters client-side on `pubDate`.
+
+Response: `{ comments, updatedAt, offset, limit, totalCount, jobs: [...] }`. `totalCount`
+is an estimate up to a day old. Results can shift between pages; de-duplicate on `guid`.
+
+Job object fields used: `title`, `companyName`, `companySlug`, `employmentType`,
+`seniority[]`, `locationRestrictions[]` (empty = worldwide), `timezoneRestrictions[]`,
+`minSalary`/`maxSalary`/`currency`/`salaryPeriod`, `categories[]`, `description` (HTML),
+`excerpt`, `pubDate` and `expiryDate` (Unix seconds), `applicationLink`, `guid`.
+
+`guid` is the job's canonical page, `https://himalayas.app/companies/<companySlug>/jobs/<jobSlug>`;
+the CLI's `id` is `<companySlug>/<jobSlug>` and its `url` is the `guid`.
+
+### One job
+
+```
+GET https://himalayas.app/jobs/api/companies/<companySlug>/jobs/<jobSlug>
+```
+
+| Status | Meaning |
+|---|---|
+| 200 | Open. Body `{ "job": { ... } }`, same shape as search. |
+| 410 | Closed (body includes `expiryDate`). CLI exits 1 with `JOB_CLOSED`. |
+| 404 | No such job. CLI exits 1 with `NOT_FOUND`. |
+
+### Browse feed (not used)
+
+`GET https://himalayas.app/jobs/api?limit=20&cursor=<nextCursor>` — the full unfiltered
+feed with cursor pagination. Not needed for keyword search.
+
+## robots.txt (2026-12-07)
+
+`User-Agent: *` — `Allow: /`; disallows `/apply`, HTML search (`/jobs?q=`, `/pt-BR/vagas?q=`,
+...) and HTML pagination (`?page=` on listing pages). The API paths are not disallowed.
+`Content-Signal: search=yes, ai-input=yes, ai-train=yes`.
+
+## Maintenance
+
+The API is documented and versioned through its `comments` field (e.g. cursor pagination
+added 21/08/2026, `companySlug` added 13/03/2026). If search starts failing with
+`SEARCH_FAILED` ("no job list"), re-read `https://himalayas.app/api` and the OpenAPI spec.

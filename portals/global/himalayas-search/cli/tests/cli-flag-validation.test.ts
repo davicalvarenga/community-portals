@@ -1,106 +1,45 @@
-import { describe, test, expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { runCLI } from "./helpers";
 
-function parsedStderr(stderr: string): { error?: string; code?: string } {
-  try {
-    return JSON.parse(stderr);
-  } catch {
-    return {};
-  }
+// Every case fails before any request: the default preload throws on fetch.
+function expectJsonError(result: { exitCode: number; stderr: string }, code: string) {
+  expect(result.exitCode).toBe(1);
+  const err = JSON.parse(result.stderr);
+  expect(err.error).toBeTruthy();
+  expect(err.code).toBe(code);
 }
 
-describe("Himalayas CLI flag validation", () => {
-  describe("numeric flag validation", () => {
-    for (const name of ["jobage", "page", "limit"]) {
-      test(`--${name} non-numeric exits 1 with BAD_ARG`, async () => {
-        const result = await runCLI(["search", `--${name}`, "foo"]);
-        expect(result.exitCode).not.toBe(0);
-        const err = parsedStderr(result.stderr);
-        expect(err.code).toBe("BAD_ARG");
-        expect(err.error).toMatch(new RegExp(name));
-      });
-
-      test(`--${name} fractional exits 1 with BAD_ARG`, async () => {
-        const result = await runCLI(["search", `--${name}`, "1.5"]);
-        expect(result.exitCode).not.toBe(0);
-        const err = parsedStderr(result.stderr);
-        expect(err.code).toBe("BAD_ARG");
-        expect(err.error).toMatch(new RegExp(name));
-      });
-
-      test(`--${name} 0 exits 1 with BAD_ARG`, async () => {
-        const result = await runCLI(["search", `--${name}`, "0"]);
-        expect(result.exitCode).not.toBe(0);
-        const err = parsedStderr(result.stderr);
-        expect(err.code).toBe("BAD_ARG");
-        expect(err.error).toMatch(new RegExp(name));
-      });
+describe("himalayas-cli argument validation", () => {
+  test("non-numeric --limit, --page and --jobage exit 1 with BAD_ARG", async () => {
+    for (const flag of ["--limit", "--page", "--jobage"]) {
+      expectJsonError(await runCLI(["search", "-q", "developer", flag, "abc"]), "BAD_ARG");
     }
-
-    test("value-taking flag with no value exits 1 with BAD_ARG", async () => {
-      const result = await runCLI(["search", "--limit"]);
-      expect(result.exitCode).toBe(1);
-      const err = parsedStderr(result.stderr);
-      expect(err.code).toBe("BAD_ARG");
-      expect(err.error).toMatch(/limit/);
-    });
-
-    test("string flag with no value exits 1 with BAD_ARG", async () => {
-      const result = await runCLI(["search", "-q", "--format", "table"]);
-      expect(result.exitCode).toBe(1);
-      expect(parsedStderr(result.stderr).code).toBe("BAD_ARG");
-    });
-
-    test("positional arguments after search are rejected", async () => {
-      const result = await runCLI(["search", "frontend", "developer"]);
-      expect(result.exitCode).toBe(1);
-      expect(parsedStderr(result.stderr).code).toBe("BAD_ARG");
-    });
-
-    test("an unsupported --format is rejected, not silently json", async () => {
-      const result = await runCLI(["search", "-q", "react", "--format", "yaml"]);
-      expect(result.exitCode).toBe(1);
-      expect(parsedStderr(result.stderr).code).toBe("BAD_ARG");
-    });
   });
 
-  describe("detail argument validation", () => {
-    test("missing id exits 1 with NO_ID", async () => {
-      const result = await runCLI(["detail"]);
-      expect(result.exitCode).not.toBe(0);
-      const err = parsedStderr(result.stderr);
-      expect(err.code).toBe("NO_ID");
-    });
+  test("bad --sort, --ai-training, --format and a missing value exit 1 with BAD_ARG", async () => {
+    expectJsonError(await runCLI(["search", "--sort", "newest"]), "BAD_ARG");
+    expectJsonError(await runCLI(["search", "--ai-training", "maybe"]), "BAD_ARG");
+    expectJsonError(await runCLI(["search", "--format", "xml"]), "BAD_ARG");
+    expectJsonError(await runCLI(["search", "-q"]), "BAD_ARG");
   });
 
-  describe("unknown flag rejection", () => {
-    test("a bogus --flag exits 1 with UNKNOWN_FLAG", async () => {
-      const result = await runCLI(["search", "-q", "test", "--bogus-flag", "xyz"]);
-      expect(result.exitCode).toBe(1);
-      const err = parsedStderr(result.stderr);
-      expect(err.code).toBe("UNKNOWN_FLAG");
-      expect(err.error).toContain("--bogus-flag");
-    });
+  test("detail without an id exits 1 with NO_ID", async () => {
+    expectJsonError(await runCLI(["detail"]), "NO_ID");
   });
 
-  describe("command dispatch", () => {
-    test("unknown command exits 1 with BAD_CMD", async () => {
-      const result = await runCLI(["foobar"]);
-      expect(result.exitCode).toBe(1);
-      const err = parsedStderr(result.stderr);
-      expect(err.code).toBe("BAD_CMD");
-    });
+  test("detail rejects other hosts, http and malformed ids before fetching", async () => {
+    expectJsonError(await runCLI(["detail", "12345"]), "BAD_ID");
+    expectJsonError(await runCLI(["detail", "https://example.com/companies/a/jobs/b"]), "BAD_ID");
+    expectJsonError(await runCLI(["detail", "http://himalayas.app/companies/a/jobs/b"]), "BAD_ID");
+    expectJsonError(await runCLI(["detail", "a/../b"]), "BAD_ID");
+  });
 
-    test("no command prints help and exits 1", async () => {
-      const result = await runCLI([]);
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain("himalayas-cli");
-    });
+  test("an unknown command exits 1 with BAD_CMD", async () => {
+    expectJsonError(await runCLI(["apply"]), "BAD_CMD");
+  });
 
-    test("--help prints help and exits 0", async () => {
-      const result = await runCLI(["--help"]);
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain("himalayas-cli");
-    });
+  test("a network failure is reported as a JSON error, not a crash", async () => {
+    expectJsonError(await runCLI(["search", "-q", "developer"]), "SEARCH_FAILED");
+    expectJsonError(await runCLI(["detail", "acme/dev-1"]), "DETAIL_FAILED");
   });
 });

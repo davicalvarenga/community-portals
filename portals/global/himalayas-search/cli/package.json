@@ -1,7 +1,7 @@
 {
   "name": "himalayas-cli",
   "version": "1.0.0",
-  "description": "CLI for searching remote tech jobs on Himalayas public API — no authentication, zero runtime dependencies.",
+  "description": "CLI for searching remote jobs on Himalayas through its documented public API — no key needed, zero runtime dependencies.",
   "type": "module",
   "main": "src/cli.ts",
   "bin": {

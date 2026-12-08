@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { apiGet } from "../src/helpers";
+import { JobClosedError, jsonFetch } from "../src/helpers";
 
+// The portal contract requires backoff on 429/5xx. These tests pin the retry
+// loop offline: a stubbed fetch counts attempts, and a stubbed setTimeout
+// records each requested delay and then fires immediately, so the exhaustion
+// case checks the real 500ms -> 8s backoff schedule without sleeping through it.
+
+const URL_SEARCH = "https://himalayas.app/jobs/api/search?q=developer";
 const originalFetch = globalThis.fetch;
 const originalSetTimeout = globalThis.setTimeout;
 
@@ -9,19 +15,19 @@ afterEach(() => {
   globalThis.setTimeout = originalSetTimeout;
 });
 
-let delays: number[] = [];
-
-function instantTimers() {
-  delays = [];
+function instantTimers(): number[] {
+  const delays: number[] = [];
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
     delays.push(ms ?? 0);
     return originalSetTimeout(fn, 0);
   }) as unknown as typeof setTimeout;
+  return delays;
 }
 
-function stubFetch(responses: Array<() => Response>): { calls: number } {
-  const state = { calls: 0 };
-  globalThis.fetch = (async () => {
+function stubFetch(responses: Array<() => Response>): { calls: number; userAgents: string[] } {
+  const state = { calls: 0, userAgents: [] as string[] };
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    state.userAgents.push(new Headers(init?.headers).get("User-Agent") ?? "");
     const i = Math.min(state.calls, responses.length - 1);
     state.calls++;
     return responses[i]();
@@ -29,50 +35,64 @@ function stubFetch(responses: Array<() => Response>): { calls: number } {
   return state;
 }
 
-describe("Himalayas apiGet retry and error handling", () => {
-  test("retries on 429 and succeeds on subsequent try", async () => {
+describe("jsonFetch retry/backoff", () => {
+  test("retries a 429 and succeeds on the next attempt", async () => {
     instantTimers();
     const state = stubFetch([
-      () => new Response("rate limited", { status: 429 }),
-      () => new Response(JSON.stringify({ jobs: [], limit: 20 }), { status: 200 }),
+      () => new Response("", { status: 429 }),
+      () => Response.json({ totalCount: 0, jobs: [] }),
     ]);
 
-    const res = await apiGet({ limit: 10, offset: 0 });
+    const data = await jsonFetch<{ jobs: unknown[] }>(URL_SEARCH);
+    expect(data?.jobs).toEqual([]);
     expect(state.calls).toBe(2);
-    expect(res.jobs).toEqual([]);
   });
 
-  test("throws after exhausting retries on persistent 500", async () => {
-    instantTimers();
-    const state = stubFetch([() => new Response("server error", { status: 500 })]);
+  test("waits the Retry-After seconds a 429 asks for, capped at 60s", async () => {
+    const delays = instantTimers();
+    stubFetch([
+      () => new Response("", { status: 429, headers: { "Retry-After": "7" } }),
+      () => new Response("", { status: 429, headers: { "Retry-After": "600" } }),
+      () => Response.json({ totalCount: 0, jobs: [] }),
+    ]);
 
-    await expect(apiGet({ limit: 10, offset: 0 })).rejects.toThrow(/request failed/i);
+    await jsonFetch(URL_SEARCH);
+    expect(delays).toEqual([7000, 60000]);
+  });
+
+  test("returns null on 404 without retrying", async () => {
+    const state = stubFetch([() => new Response("", { status: 404 })]);
+
+    expect(await jsonFetch(URL_SEARCH)).toBeNull();
+    expect(state.calls).toBe(1);
+  });
+
+  test("reports a closed job on 410 without retrying", async () => {
+    const state = stubFetch([() => new Response("", { status: 410 })]);
+
+    await expect(jsonFetch(URL_SEARCH)).rejects.toBeInstanceOf(JobClosedError);
+    expect(state.calls).toBe(1);
+  });
+
+  test("gives up after the initial attempt plus six retries on persistent 5xx, backing off exponentially", async () => {
+    const delays = instantTimers();
+    const state = stubFetch([() => new Response("", { status: 503 })]);
+
+    await expect(jsonFetch(URL_SEARCH)).rejects.toThrow(/503/);
     expect(state.calls).toBe(7);
-  });
-
-  test("backs off exponentially and caps the delay at 8000 ms", async () => {
-    instantTimers();
-    stubFetch([() => new Response("server error", { status: 500 })]);
-
-    await expect(apiGet({ limit: 10, offset: 0 })).rejects.toThrow(/request failed/i);
-
-    // 500 -> 1000 -> 2000 -> 4000 -> 8000 -> 8000, plus up to 499 ms of jitter.
-    const bases = [500, 1000, 2000, 4000, 8000, 8000];
-    expect(delays.length).toBe(bases.length);
-    delays.forEach((d, i) => {
-      expect(d).toBeGreaterThanOrEqual(bases[i]);
-      expect(d).toBeLessThan(bases[i] + 500);
+    // 500ms doubling to an 8s cap, each plus up to 500ms of jitter.
+    const base = [500, 1000, 2000, 4000, 8000, 8000];
+    expect(delays).toHaveLength(base.length);
+    delays.forEach((ms, i) => {
+      expect(ms).toBeGreaterThanOrEqual(base[i]);
+      expect(ms).toBeLessThan(base[i] + 500);
     });
   });
 
-  test("fails fast on network connection error without infinite retrying", async () => {
-    const state = { calls: 0 };
-    globalThis.fetch = (async () => {
-      state.calls++;
-      throw new Error("Connection refused");
-    }) as unknown as typeof fetch;
+  test("identifies itself with the tool's own User-Agent", async () => {
+    const state = stubFetch([() => Response.json({ totalCount: 0, jobs: [] })]);
 
-    await expect(apiGet({ limit: 10, offset: 0 })).rejects.toThrow(/could not reach the Himalayas API/i);
-    expect(state.calls).toBe(1);
+    await jsonFetch(URL_SEARCH);
+    expect(state.userAgents[0]).toBe("Mozilla/5.0 (compatible; himalayas-cli/1.0)");
   });
 });
