@@ -95,7 +95,7 @@ All errors are written to **stderr** as `{ "error": "...", "code": "..." }` and 
 - Data source is Himalayas' documented public API (`/jobs/api/search` and
   `/jobs/api/companies/<company>/jobs/<job>`), described at `https://himalayas.app/api`
   with an OpenAPI spec at `https://himalayas.app/docs/openapi.json`. See `url-reference.md`.
-- Access rules (checked 2026-12-07; the terms page shows no revision date):
+- Access rules (checked 2026-12-11 against the terms page marked "Current as of December 10, 2026"):
   - `himalayas.app/robots.txt` has `Allow: /` for every user agent and no rule for `/jobs/api`
     (it disallows only HTML search/pagination pages and `/apply`); it declares
     `Content-Signal: search=yes, ai-input=yes, ai-train=yes`.
@@ -103,16 +103,24 @@ All errors are written to **stderr** as `{ "error": "...", "code": "..." }` and 
     job feeds and MCP server in line with their published documentation and rate limits", and
     the API terms (`himalayas.app/terms#api`, clause 113) allow "personal and commercial
     integrations". A personal agent "must not collect or republish data in bulk".
-  - If results are ever shown to others, the API terms require crediting Himalayas with a
-    visible link, keeping the `applicationLink` unchanged on every Apply action, and not passing
-    the jobs to other job boards, aggregators, Google Jobs or LinkedIn Jobs.
+  - Clause 113(a): every Apply action must use the `applicationLink` the API returns, not a
+    direct link to the employer or its applicant tracking system. `detail` passes it through
+    unchanged as `applyUrl`.
+  - Clause 113(d): cache job data where you can, stay inside the request limits, and remove jobs
+    once they expire. The CLI keeps no store of its own; `detail` reports `applicationDeadline`
+    and exits with `JOB_CLOSED` on an expired job, so a caller that saves results should drop
+    them by then.
+  - If results are ever shown to others, the API terms also require crediting Himalayas with a
+    visible link and not passing the jobs to other job boards, aggregators, Google Jobs or
+    LinkedIn Jobs.
   - Requests without a key get a lower rate limit, and search responses are cached for an hour
     or more, so running the same search more often gains nothing. The CLI identifies itself as
     `himalayas-cli/1.0`, makes one request per command and backs off on 429/5xx (honouring
     `Retry-After`, capped at 60s).
 - `--location` includes worldwide roles. A job is open to a country when its
   `locationRestrictions` is empty or names that country; long country lists are shortened in
-  `location` (`Brazil, Anguilla, Antigua and Barbuda +42`).
+  `location` to the first three countries as the API lists them plus a count
+  (`Anguilla, Antigua and Barbuda, Argentina +42`).
 - Salaries are often absent and, when present, can be annual, monthly or hourly in USD/EUR/BRL:
   read `salary` together with its currency and period before comparing to a BRL floor.
 - `seniority` comes from the board's classification and is sometimes generous (a "Junior"

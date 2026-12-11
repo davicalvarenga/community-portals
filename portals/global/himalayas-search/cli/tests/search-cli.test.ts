@@ -43,7 +43,8 @@ describe("himalayas-cli search (saved response)", () => {
       salary: expect.stringContaining("1500"),
     });
     expect(data.results[2].location).toBe("Brazil");
-    expect(data.results[0].location).toMatch(/^Brazil, .* \+\d+$/);
+    // A long list keeps the API's order: first three countries, then a count. No country is moved up.
+    expect(data.results[0].location).toBe("Anguilla, Antigua and Barbuda, Argentina +42");
     for (const job of data.results) {
       expect(job.url).toStartWith("https://himalayas.app/companies/");
       expect(job.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);

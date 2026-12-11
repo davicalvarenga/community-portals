@@ -62,6 +62,27 @@ EXAMPLES
   bun run src/cli.ts detail devsu/junior-semi-senior-developers-fully-automated-process-8262431768 --format plain
 `
 
+// Flags each command accepts. Anything else is an error, never silently ignored.
+const KNOWN_FLAGS: Record<string, Set<string>> = {
+  search: new Set([
+    "query",
+    "location",
+    "exclude-worldwide",
+    "worldwide",
+    "seniority",
+    "type",
+    "sort",
+    "ai-training",
+    "jobage",
+    "page",
+    "limit",
+    "format",
+    "help",
+    "h",
+  ]),
+  detail: new Set(["format", "help", "h"]),
+}
+
 function badArg(error: string): number {
   process.stderr.write(JSON.stringify({ error, code: "BAD_ARG" }) + "\n")
   return 1
@@ -76,7 +97,26 @@ async function main(): Promise<number> {
     return cmd ? 0 : 1
   }
 
+  const known = KNOWN_FLAGS[cmd]
+  if (known) {
+    for (const key of Object.keys(flags)) {
+      if (key === "_" || known.has(key)) continue
+      process.stderr.write(
+        JSON.stringify({
+          error: `unknown flag --${key} for '${cmd}' - flags are never silently ignored; see --help for supported flags`,
+          code: "UNKNOWN_FLAG",
+        }) + "\n",
+      )
+      return 1
+    }
+  }
+
+  const positionals = flags._ as string[]
+
   if (cmd === "search") {
+    if (positionals.length > 1) {
+      return badArg(`'search' takes no positional arguments, got "${positionals.slice(1).join(" ")}" - use --query <text>`)
+    }
     const ints: Record<string, number | undefined> = {}
     for (const name of ["jobage", "page", "limit"]) {
       if (flags[name] === undefined) continue
@@ -85,7 +125,7 @@ async function main(): Promise<number> {
       if (isNaN(val)) return badArg(`--${name} must be a non-negative number, got "${raw}"`)
       ints[name] = val
     }
-    for (const name of ["query", "location", "seniority", "type", "sort", "ai-training"]) {
+    for (const name of ["query", "location", "seniority", "type", "sort", "ai-training", "format"]) {
       if (flags[name] === true) return badArg(`--${name} requires a value`)
     }
     if (typeof flags.sort === "string" && !SORTS.includes(flags.sort)) {
@@ -115,13 +155,18 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "detail") {
-    const id = (flags._ as string[])[1]
+    if (positionals.length > 2) {
+      return badArg(`'detail' takes one identifier, got ${positionals.length - 1}: "${positionals.slice(1).join(" ")}"`)
+    }
+    const id = positionals[1]
     if (!id) {
       process.stderr.write(JSON.stringify({ error: "detail requires a job <id> or <url> from a search result", code: "NO_ID" }) + "\n")
       return 1
     }
+    if (flags.format === true) return badArg("--format requires a value")
     const fmt = typeof flags.format === "string" ? flags.format : "json"
-    const opts: DetailOpts = { id, format: fmt === "plain" ? "plain" : "json" }
+    if (fmt !== "json" && fmt !== "plain") return badArg(`--format must be json or plain for detail, got "${fmt}"`)
+    const opts: DetailOpts = { id, format: fmt }
     return runDetail(opts)
   }
 

@@ -35,6 +35,30 @@ function stubFetch(responses: Array<() => Response>): { calls: number; userAgent
   return state;
 }
 
+describe("jsonFetch redirect handling", () => {
+  test("asks fetch not to follow redirects", async () => {
+    let redirect: RequestRedirect | undefined;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      redirect = init?.redirect;
+      return Response.json({ totalCount: 0, jobs: [] });
+    }) as unknown as typeof fetch;
+
+    await jsonFetch(URL_SEARCH);
+    expect(redirect).toBe("manual");
+  });
+
+  test("refuses a 3xx instead of following it off himalayas.app", async () => {
+    instantTimers();
+    for (const status of [301, 302, 307, 308]) {
+      const state = stubFetch([
+        () => new Response("", { status, headers: { Location: "https://example.com/jobs" } }),
+      ]);
+      await expect(jsonFetch(URL_SEARCH)).rejects.toThrow(/redirected/);
+      expect(state.calls).toBe(1);
+    }
+  });
+});
+
 describe("jsonFetch retry/backoff", () => {
   test("retries a 429 and succeeds on the next attempt", async () => {
     instantTimers();

@@ -17,7 +17,8 @@ export class JobClosedError extends Error {}
 
 /**
  * GET JSON with exponential backoff and jitter on 429/5xx (honouring Retry-After
- * when sent). Returns null on a 404; throws JobClosedError on a 410.
+ * when sent). Returns null on a 404; throws JobClosedError on a 410; throws on
+ * any 3xx instead of following it.
  */
 export async function jsonFetch<T>(url: string): Promise<T | null> {
   const maxRetries = 6
@@ -25,8 +26,14 @@ export async function jsonFetch<T>(url: string): Promise<T | null> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const response = await fetch(url, {
       headers: { "User-Agent": UA, Accept: "application/json" },
+      // A redirect could carry the request off himalayas.app, which defeats
+      // pinning the origin; refuse it instead of following.
+      redirect: "manual",
       signal: AbortSignal.timeout(15000),
     })
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`Himalayas API redirected (${response.status}); refusing to leave ${API_ORIGIN}`)
+    }
     if (response.status === 429 || response.status >= 500) {
       if (attempt === maxRetries) {
         throw new Error(`Request failed: ${response.status} ${response.statusText}`)
@@ -105,18 +112,53 @@ function numericEntity(cp: number): string {
   return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ""
 }
 
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    // Numeric character references: decimal (&#233;) and hexadecimal (&#xE9;).
-    .replace(/&#(\d+);/g, (_, dec) => numericEntity(parseInt(dec, 10)))
-    .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, hex) => numericEntity(parseInt(hex, 16)))
-    .replace(/&nbsp;/g, " ")
+// Null-prototype map: a lookup like NAMED_ENTITIES["constructor"] must not walk
+// into Object.prototype and expand to native function source.
+const NAMED_ENTITIES: Record<string, string> = Object.assign(Object.create(null), {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ensp: "\u2002",
+  emsp: "\u2003",
+  thinsp: "\u2009",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  ldquo: "\u201c",
+  rdquo: "\u201d",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  hellip: "\u2026",
+  bull: "\u2022",
+  middot: "\u00b7",
+  deg: "\u00b0",
+  times: "\u00d7",
+  minus: "\u2212",
+  laquo: "\u00ab",
+  raquo: "\u00bb",
+  euro: "\u20ac",
+  pound: "\u00a3",
+  cent: "\u00a2",
+  copy: "\u00a9",
+  reg: "\u00ae",
+  trade: "\u2122",
+})
+
+// One pass, so an escaped entity (&amp;lt;) decodes to the text "&lt;" rather
+// than being decoded twice into "<". Unknown names and out-of-range code points
+// are left as written.
+export function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (match, body: string) => {
+    if (body.startsWith("#")) {
+      const hex = body[1] === "x" || body[1] === "X"
+      const cp = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10)
+      return numericEntity(cp) || match
+    }
+    const key = body.toLowerCase()
+    return Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : match
+  })
 }
 
 /**
@@ -253,9 +295,8 @@ function locationOf(job: HimalayasRawJob): string {
   const countries = job.locationRestrictions ?? []
   if (countries.length === 0) return "Worldwide"
   if (countries.length <= 3) return countries.join(", ")
-  const br = countries.includes("Brazil") ? "Brazil, " : ""
-  const others = countries.filter((c) => c !== "Brazil")
-  return `${br}${others.slice(0, 2).join(", ")} +${countries.length - (br ? 3 : 2)}`
+  // The portal is global, so no country is moved up: the first three as sent, then a count.
+  return `${countries.slice(0, 3).join(", ")} +${countries.length - 3}`
 }
 
 function salaryOf(job: HimalayasRawJob): string | null {

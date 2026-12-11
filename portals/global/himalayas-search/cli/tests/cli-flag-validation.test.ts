@@ -23,6 +23,23 @@ describe("himalayas-cli argument validation", () => {
     expectJsonError(await runCLI(["search", "-q"]), "BAD_ARG");
   });
 
+  test("search rejects words after the command instead of ignoring them", async () => {
+    expectJsonError(await runCLI(["search", "junior", "developer"]), "BAD_ARG");
+    expectJsonError(await runCLI(["search", "-q", "developer", "extra"]), "BAD_ARG");
+  });
+
+  test("an unknown flag exits 1 with UNKNOWN_FLAG", async () => {
+    expectJsonError(await runCLI(["search", "-q", "developer", "--country", "BR"]), "UNKNOWN_FLAG");
+    expectJsonError(await runCLI(["detail", "acme/dev-1", "--limit", "5"]), "UNKNOWN_FLAG");
+  });
+
+  test("detail rejects a bad or missing --format and a second identifier", async () => {
+    expectJsonError(await runCLI(["detail", "acme/dev-1", "--format", "table"]), "BAD_ARG");
+    expectJsonError(await runCLI(["detail", "acme/dev-1", "--format", "xml"]), "BAD_ARG");
+    expectJsonError(await runCLI(["detail", "acme/dev-1", "--format"]), "BAD_ARG");
+    expectJsonError(await runCLI(["detail", "acme/dev-1", "acme/dev-2"]), "BAD_ARG");
+  });
+
   test("detail without an id exits 1 with NO_ID", async () => {
     expectJsonError(await runCLI(["detail"]), "NO_ID");
   });
